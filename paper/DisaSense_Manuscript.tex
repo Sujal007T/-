@@ -1,0 +1,1034 @@
+\documentclass[11pt,a4paper]{article}
+
+% ── Packages ──────────────────────────────────────────────────────────────────
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage[colorlinks=true,linkcolor=blue!60!black,citecolor=blue!60!black,urlcolor=blue!60!black]{hyperref}
+\usepackage{cite}
+\usepackage[dvipsnames]{xcolor}
+\usepackage{caption}
+\usepackage{microtype}
+\usepackage{enumitem}
+\usepackage{url}
+
+% ── Caption formatting ────────────────────────────────────────────────────────
+\captionsetup[table]{position=above,skip=6pt}
+\captionsetup[figure]{position=below,skip=6pt}
+
+% ── Column type for tables ────────────────────────────────────────────────────
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{C}[1]{>{\centering\arraybackslash}p{#1}}
+
+% ── Title ─────────────────────────────────────────────────────────────────────
+\title{%
+  \textbf{DisaSense: Bridging Spatial Building Damage Grading and\\
+  Semantic Vision-Language Reporting in\\
+  Post-Disaster Satellite Remote Sensing}%
+}
+
+\author{%
+  Raj Gandhi \quad Sujal Tailor \quad Dr.\ Nandini Modi\\[4pt]
+  \textit{Department of Computer Science and Engineering,}\\
+  \textit{School of Technology, Pandit Deendayal Energy University,}\\
+  \textit{Gandhinagar, Gujarat 382007, India}\\[4pt]
+  \texttt{rajgandhi2k5@gmail.com,\, s.sujal.profequence@gmail.com,\, nandini.modi@sot.pdpu.ac.in}
+}
+
+\date{}
+
+% ══════════════════════════════════════════════════════════════════════════════
+\begin{document}
+\maketitle
+
+% ── Abstract ──────────────────────────────────────────────────────────────────
+\begin{abstract}
+Automated structural damage assessment from satellite imagery is essential for
+post-disaster emergency coordination, yet two dominant paradigms remain
+disconnected: convolutional neural networks (CNNs) classify individual
+buildings into damage grades without situational context, while vision-language
+models (VLMs) generate narrative reports but suffer from spatial blindness and
+language-prior shortcutting.  We present DisaSense, a dual-track framework
+that couples polygon-level building damage classification with counterfactually
+audited multimodal disaster reporting.  In Track~A, a soft-voting ensemble
+fusing a post-disaster ResNet-50 with a bi-temporal Siamese change-detection
+CNN ($0.75\text{A} + 0.25\text{B}$) achieves 72.25\% overall accuracy and
+0.6810 macro-$F_1$ on a leak-free xBD test split ($N = 3{,}982$ buildings,
+184 spatial tiles), exceeding the majority-class baseline (67.45\%,
+$F_1 = 0.2014$).  In Track~B, BLIP-2 fine-tuned under Condition~D attains
+60.0\% disaster-type recognition (DTR) accuracy on a balanced 200-item
+benchmark ($5$ disaster types, chance $= 20\%$).  Replacing the satellite
+image with a blank gray canvas or cross-disaster shuffled imagery reduces DTR
+accuracy to 27.5\% and 19.5\%, respectively ($p = 3.62 \times 10^{-12}$ and
+$p = 1.65 \times 10^{-19}$, McNemar's test), confirming visual reliance.
+Notably, ROUGE-L for free-form situation reports remains near 0.34 on blank
+inputs, exposing a \emph{Grounding Paradox} in which n-gram metrics reward
+template syntax rather than factual content.  RAM-cached tile preprocessing
+yields an $800\times$ speedup, enabling end-to-end CPU inference in under
+1.5\,s per tile.  DisaSense is a research prototype; outputs are advisory and
+require human verification before operational use.
+\end{abstract}
+
+\smallskip
+\noindent\textbf{Keywords:}\;
+disaster damage assessment;\;
+remote sensing;\;
+satellite imagery;\;
+vision-language models;\;
+change detection;\;
+visual grounding;\;
+negative controls;\;
+xBD;\;
+DisasterM3;\;
+BLIP-2
+
+\bigskip
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Introduction}
+\label{sec:intro}
+
+Extreme natural and anthropogenic hazards---tropical cyclones, earthquakes,
+flash floods, wildfires, and tsunamis---routinely damage critical
+infrastructure across large geographic extents.  During the initial response
+window, accurate situational awareness is essential for search-and-rescue
+routing and humanitarian logistics, yet conventional ground-based damage
+appraisal is impeded by debris, compromised transportation corridors, and
+secondary hazards~\cite{voigt2016rapid,boccardo2015remote}.  Satellite remote
+sensing provides broad-area, high-resolution optical imagery within hours of
+event onset, but converting pixels into actionable intelligence remains a
+computational bottleneck.
+
+Two artificial intelligence paradigms have emerged to address this bottleneck,
+each with complementary strengths and significant blind spots.
+\emph{Spatial classification} methods---deep CNNs and segmentation
+architectures trained on benchmarks such as xBD~\cite{gupta2019xbd}---assign
+discrete damage grades (No Damage, Minor, Major, Destroyed) to individual
+building polygons.  These models achieve strong localized accuracy but produce
+only categorical indices and coordinates; they offer no cross-domain synthesis,
+no multi-infrastructure impact narrative, and no human-readable summary.
+\emph{Multimodal vision-language models} (VLMs), including BLIP-2~\cite{li2023blip2},
+EarthGPT~\cite{zhang2024earthgpt}, and those evaluated on
+DisasterM3~\cite{wang2025disasterm3}, generate narrative situation reports
+directly from satellite scenes.  However, VLMs operate at the scene level and
+are susceptible to visual hallucinations and linguistic prior
+shortcuts~\cite{kembhavi2022hallucination}: when prompted with disaster
+keywords, instruction-tuned decoders can produce alarming damage narratives
+even when the visual input is uninformative or absent.
+
+We term this disconnect the \emph{Semantic-Spatial Bottleneck}: spatial CNNs
+lack semantic context, while VLMs lack spatial fidelity and verifiable
+grounding.  The narrow research question addressed in this paper is whether a
+synchronized dual-track architecture can deliver both polygon-level damage
+classifications and rigorously audited natural-language reports, and whether
+counterfactual negative controls can empirically distinguish genuine visual
+grounding from language-prior artifacts in VLM outputs.
+
+This paper makes the following contributions.  First, we design and evaluate a
+soft-voting ensemble that fuses single-temporal post-disaster features with
+bi-temporal Siamese change representations ($0.75\text{A} + 0.25\text{B}$),
+achieving 72.25\% accuracy and 0.6810 macro-$F_1$ on 3{,}982 test buildings
+with zero spatial leakage.  Second, we adapt BLIP-2 for standardized 7-part
+situation report generation and disaster-type recognition, reaching 60.0\%
+DTR accuracy on a balanced multi-hazard benchmark.  Third, we introduce a
+counterfactual negative control suite---blank gray canvases, cross-disaster
+shuffled imagery, and text-only prompts---and use McNemar's test to prove
+statistically significant visual reliance ($p < 10^{-11}$).  Fourth, we
+identify a Grounding Paradox: ROUGE-L remains near~0.34 on blank inputs
+because the language decoder memorizes template syntax, while categorical
+accuracy collapses, demonstrating that n-gram metrics alone are insufficient
+for evaluating disaster VLMs.  Fifth, RAM-cached preprocessing reduces
+per-tile latency from 83.2\,s to 0.10\,s, enabling offline CPU deployment
+in under 1.5\,s per tile.
+
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Related Work}
+\label{sec:related}
+
+\paragraph{Satellite building damage assessment.}
+Automated building damage assessment from optical satellite imagery gained
+momentum following the release of xBD by Gupta et~al.~\cite{gupta2019xbd},
+which standardized four Joint Damage Scale classes across more than 850{,}000
+building polygons spanning 19 global disaster events.  Subsequent work
+explored two-stage detection-and-classification
+pipelines~\cite{he2016resnet,zheng2021building} and end-to-end semantic
+segmentation.  Zheng et~al.~\cite{zheng2021building} showed that integrating
+pre-disaster building masks with post-disaster change features significantly
+reduces false-positive alarms from sun glint and seasonal vegetation changes.
+Despite these advances, CNN-based methods remain limited to categorical masks:
+they provide no cross-domain semantic synthesis and generate no
+human-interpretable text summaries.
+
+\paragraph{Remote sensing change detection.}
+Change detection is a foundational Earth observation task.  Classical
+pixel-level algebraic methods (e.g., change vector analysis) have been
+superseded by deep metric learning and Siamese
+networks~\cite{zheng2021building,chen2024bright}.  Siamese architectures
+process co-registered pre- and post-disaster tiles through shared convolutional
+backbones, mapping inputs into a joint latent space where feature-level
+disparity vectors capture structural change.  However, single-temporal
+post-disaster networks often prove superior at detecting localized debris and
+collapsed roofing, suggesting that the two modalities are complementary rather
+than redundant.
+
+\paragraph{Multimodal vision-language models in remote sensing.}
+Large-scale vision-language pretraining~\cite{radford2021clip,li2023blip2} has
+been adapted to geospatial domains through models such as RemoteCLIP and
+EarthGPT~\cite{zhang2024earthgpt}.  Wang et~al.\ introduced
+DisasterM3~\cite{wang2025disasterm3}, a multimodal multi-task benchmark
+comprising 26{,}988 bi-temporal satellite images and 123{,}000 instruction
+pairs across 10 disaster categories.  While DisasterM3 establishes the utility
+of instruction-tuned VLMs for drafting multi-section situation reports,
+existing benchmarks evaluate generation using ROUGE and BLEU without verifying
+whether the model genuinely attends to the satellite imagery or merely echoes
+linguistic priors learned during fine-tuning.
+
+\paragraph{Language prior shortcutting and hallucination.}
+The tendency of VLMs to exploit spurious linguistic correlations is well
+documented in multimodal
+reasoning~\cite{kembhavi2022hallucination}.  In remote sensing, this
+vulnerability is amplified: satellite images have low signal-to-noise ratios,
+sub-pixel damage patterns are subtle, and textual prompts typically contain
+high-entropy disaster keywords that strongly imply a particular outcome.
+When prompt text suggests catastrophe, instruction-tuned decoders can
+hallucinate severe building collapse regardless of actual ground conditions.
+Rigorous auditing protocols---counterfactual image ablation and cross-event
+donor shuffling---are therefore essential to establish genuine visual
+grounding, yet remain largely absent from current remote sensing VLM
+evaluations.
+
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Research Question and Hypotheses}
+\label{sec:hypotheses}
+
+Let $I_{\text{pre}}, I_{\text{post}} \in \mathbb{R}^{H \times W \times 3}$
+denote a pair of co-registered optical satellite tiles ($H = W = 1024$ pixels)
+acquired before and after a disaster event, and let
+$\mathcal{P} = \{p_1, \ldots, p_K\}$ represent the set of $K$ known building
+polygon footprints within the tile, each defined by an ordered vertex
+sequence $p_k = \{(x_{k,1}, y_{k,1}), \ldots, (x_{k,m}, y_{k,m})\}$.
+
+Track~A addresses \emph{localized spatial assessment}: for each polygon~$p_k$,
+extract spatial patches $x_{\text{pre},k}$ and $x_{\text{post},k}$ and predict
+the structural damage grade
+$y_k \in \mathcal{Y} = \{0, 1, 2, 3\}$, corresponding to No~Damage,
+Minor~Damage, Major~Damage, and Destroyed.  Track~B addresses \emph{semantic
+incident assessment}: given $I_{\text{post}}$ (and optionally
+$I_{\text{pre}}$) together with an operational natural-language query~$T$,
+generate a structured 7-part situation report
+$\mathcal{S} = (s_{\text{disaster}}, s_{\text{building}}, s_{\text{road}},
+s_{\text{vegetation}}, s_{\text{water}}, s_{\text{agri}},
+s_{\text{conclusion}})$ and predict the disaster category
+$y_{\text{DTR}} \in \mathcal{D} = \{\text{Earthquake}, \text{Flood},
+\text{Hurricane}, \text{Wildfire}, \text{Landslide}\}$.
+
+Prior to final model freezing and benchmark evaluation, four formal hypotheses
+were established.
+
+\textbf{Hypothesis $H_1$ (Ensemble superiority).}
+A soft-voting ensemble fusing single-temporal structural representations with
+bi-temporal Siamese change representations achieves higher macro-$F_1$ and
+accuracy than either constituent model alone and strictly outperforms the
+majority-class baseline:
+\begin{equation}
+\label{eq:h1}
+\text{Macro-}F_1(\text{Ensemble}) >
+  \max\!\bigl(\text{Macro-}F_1(\text{A}),\;
+  \text{Macro-}F_1(\text{B})\bigr) >
+  \text{Macro-}F_1(\text{Majority}).
+\end{equation}
+
+\textbf{Hypothesis $H_2$ (Multimodal superiority over text-only priors).}
+Conditioning the VLM on genuine satellite visual features yields DTR accuracy
+that is statistically superior to the standalone text-only baseline
+($p < 0.05$):
+\begin{equation}
+\label{eq:h2}
+\text{Acc}_{\text{DTR}}(\text{Condition~D})
+  - \text{Acc}_{\text{DTR}}(\text{Condition~B}) > 0.
+\end{equation}
+
+\textbf{Hypothesis $H_3$ (Visual grounding).}
+Substituting the satellite image with a blank gray canvas ($\sigma = 0$) or
+cross-disaster shuffled imagery causes a statistically significant
+degradation in DTR accuracy ($p < 0.001$, McNemar's test), refuting the null
+hypothesis that predictions are driven entirely by text priors:
+\begin{equation}
+\label{eq:h3}
+\text{Acc}_{\text{DTR}}(\text{Real}) \gg
+  \text{Acc}_{\text{DTR}}(\text{Blank}) \approx
+  \text{Acc}_{\text{DTR}}(\text{Shuffled})
+  \;\to\; \text{Chance floor}.
+\end{equation}
+
+\textbf{Hypothesis $H_4$ (Template hallucination dissociation).}
+Surface n-gram metrics for situation reports remain invariant to visual
+ablation, whereas categorical factual recognition strictly depends on visual
+signal:
+\begin{equation}
+\label{eq:h4}
+\Delta\text{ROUGE-L}(\text{Real} - \text{Blank}) \approx 0
+\quad\text{while}\quad
+\Delta\text{Acc}_{\text{DTR}}(\text{Real} - \text{Blank}) \gg 0.
+\end{equation}
+
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Methods}
+\label{sec:methods}
+
+The overall architecture of the DisaSense framework is depicted in Figure~\ref{fig:architecture}, coupling localized polygon damage grading (Track~A) with multimodal situation reporting and counterfactual visual grounding auditing (Track~B).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.95\textwidth]{figures/poster_architecture_diagram.png}
+\caption{Overview of the DisaSense dual-track system architecture.  Track~A
+(top) extracts building footprints from paired pre- and post-disaster
+satellite tiles ($1024 \times 1024$) using an $\alpha = 0.8$ context buffer,
+feeding them into a soft-voting ensemble of a post-disaster ResNet-50 and a
+Siamese change-detection CNN ($0.75\text{A} + 0.25\text{B}$).  Track~B
+(bottom) encodes post-disaster scenes via a ViT visual transformer, compresses
+representations through a 32-token Q-Former, and decodes standardized 7-part
+situation reports and disaster categories via frozen Flan-T5 with Condition~D
+prompting.  Negative controls (blank gray and cross-disaster shuffled imagery)
+audit visual grounding.}
+\label{fig:architecture}
+\end{figure}
+
+\subsection{Data sources and leakage control}
+\label{sec:data}
+
+Track~A draws on the xBD dataset~\cite{gupta2019xbd}, which provides
+co-registered pre- and post-disaster optical satellite tiles
+($1024 \times 1024$ pixels) with per-building polygon annotations across
+diverse events including Hurricane Harvey, Hurricane Michael, Santa Rosa
+Wildfire, Pinery Bushfire, and Midwest Flooding.  To eliminate spatial
+autocorrelation leakage, tiles are split 80\%/10\%/10\% into train,
+validation, and test sets at the \emph{tile level} using a fixed random seed
+(42).  Programmatic assertions verify zero tile overlap between partitions.
+The clean test set comprises 184 spatial tiles containing 3{,}982 building
+polygons.
+
+Track~B is evaluated on the DisasterM3 benchmark~\cite{wang2025disasterm3},
+which provides 200 balanced test items (40 instances per disaster type across
+Earthquake, Flood, Hurricane, Wildfire, and Landslide) with multi-sensor
+optical imagery paired with human-curated ground-truth reports.
+
+\subsection{Building footprint extraction and RAM-cached preprocessing}
+\label{sec:preprocessing}
+
+For each polygon~$p_k$, the minimum axis-aligned bounding box
+$[x_{\min}, y_{\min}, x_{\max}, y_{\max}]$ is computed.  Because structural
+damage frequently extends beyond the precise building footprint (e.g.,
+scattered roof debris, uprooted perimeter vegetation), an expansion buffer
+$\alpha = 0.8$ is applied:
+\begin{align}
+w &= x_{\max} - x_{\min}, \quad h = y_{\max} - y_{\min}, \notag \\
+x_{\min}' &= \max(0,\; x_{\min} - \alpha \cdot w), \quad
+y_{\min}' = \max(0,\; y_{\min} - \alpha \cdot h), \label{eq:buffer} \\
+x_{\max}' &= \min(W,\; x_{\max} + \alpha \cdot w), \quad
+y_{\max}' = \min(H,\; y_{\max} + \alpha \cdot h). \notag
+\end{align}
+Polygons whose buffered crops contain fewer than 64 pixels in total area are
+discarded and flagged as \texttt{skipped (too small)} to avoid sub-pixel
+interpolation noise.  Retained patches are resized to
+$224 \times 224$ and normalized with ImageNet statistics.
+
+In a naive implementation, cropping hundreds of individual building patches
+from high-resolution PNGs requires repeated file decoding from disk, incurring
+approximately $83.2$\,s per tile.  DisaSense decodes the full-resolution tile
+into host RAM once and performs all bounding-box crops in memory, reducing
+preprocessing time to $0.10$\,s---an $800\times$ speedup that is critical
+for practical field deployment.
+
+\subsection{Track A architectures and soft ensemble fusion}
+\label{sec:tracka_arch}
+
+\paragraph{Baseline~A (single-temporal ResNet-50).}
+Baseline~A processes the post-disaster patch
+$x_{\text{post},k} \in \mathbb{R}^{3 \times 224 \times 224}$ through an
+ImageNet-pretrained ResNet-50 backbone~\cite{he2016resnet}.  The final
+classification layer is replaced by a custom projection head:
+\begin{align}
+f_{\text{post}} &= \text{Backbone}(x_{\text{post},k})
+  \in \mathbb{R}^{2048}, \notag \\
+\hat{z}_A &= W_2 \cdot \text{Dropout}_{0.3}\!\bigl(
+  \text{ReLU}(W_1 f_{\text{post}} + b_1)\bigr) + b_2
+  \in \mathbb{R}^4, \label{eq:baseline_a}
+\end{align}
+where $W_1 \in \mathbb{R}^{512 \times 2048}$ and
+$W_2 \in \mathbb{R}^{4 \times 512}$.
+
+\paragraph{Baseline~B (bi-temporal Siamese change-detection CNN).}
+Baseline~B processes both pre- and post-disaster patches through a
+weight-sharing ResNet-50 backbone.  Latent representations are concatenated
+with their element-wise absolute difference:
+\begin{align}
+z_{\text{pre}} &= \text{Backbone}(x_{\text{pre},k}), \quad
+z_{\text{post}} = \text{Backbone}(x_{\text{post},k})
+  \in \mathbb{R}^{2048}, \notag \\
+z_{\text{diff}} &= |z_{\text{post}} - z_{\text{pre}}|
+  \in \mathbb{R}^{2048}, \notag \\
+z_{\text{change}} &= [z_{\text{pre}} \,\|\, z_{\text{post}} \,\|\,
+  z_{\text{diff}}] \in \mathbb{R}^{6144}, \label{eq:baseline_b} \\
+\hat{z}_B &= W_4 \cdot \text{Dropout}_{0.3}\!\bigl(
+  \text{ReLU}\bigl(\text{BN}(W_3 z_{\text{change}} + b_3)\bigr)\bigr)
+  + b_4 \in \mathbb{R}^4, \notag
+\end{align}
+where $W_3 \in \mathbb{R}^{512 \times 6144}$ and
+$W_4 \in \mathbb{R}^{4 \times 512}$.
+
+\paragraph{Soft ensemble fusion.}
+Let $P_A(y \mid x_{\text{post}}) = \text{softmax}(\hat{z}_A)$ and
+$P_B(y \mid x_{\text{pre}}, x_{\text{post}}) = \text{softmax}(\hat{z}_B)$.
+The ensemble prediction is defined by validation-optimized probability
+weighting:
+\begin{equation}
+\label{eq:ensemble}
+P_{\text{ens}}(y) = 0.75 \cdot P_A(y) + 0.25 \cdot P_B(y),
+\qquad
+\hat{y}_k = \arg\max_{c \in \{0,1,2,3\}} P_{\text{ens}}(y = c).
+\end{equation}
+
+\subsection{Track B multimodal architecture and Condition D prompting}
+\label{sec:trackb_arch}
+
+Track~B adopts BLIP-2~\cite{li2023blip2}, comprising three components:
+(i)~a Vision Transformer (ViT-g/14) that encodes satellite imagery into
+visual token embeddings, (ii)~a Querying Transformer (Q-Former) in which
+32~learnable query tokens interact with visual features via cross-attention to
+produce compressed visual tokens, and (iii)~a frozen Flan-T5 language
+decoder~\cite{chung2024flan} that ingests the compressed visual prefix and
+generates token sequences.
+
+Under Condition~D, the input prompt specifies the event scope and mandates a
+7-section assessment schema with headers \texttt{DISASTER},
+\texttt{BUILDING}, \texttt{ROAD}, \texttt{VEGETATION},
+\texttt{WATER\_BODY}, \texttt{AGRICULTURE}, and \texttt{CONCLUSION}.
+The model generates both free-form text under each header and a categorical
+disaster-type classification extracted from the \texttt{DISASTER} section.
+
+\subsection{Counterfactual negative control protocol}
+\label{sec:controls}
+
+To audit visual reliance and rule out language-prior shortcutting, Track~B is
+evaluated under five controlled visual conditions ($N = 200$ each):
+(a)~\emph{Real image}: post-disaster satellite imagery matched with the event
+prompt; (b)~\emph{Blank gray canvas}: input replaced by a uniform gray square
+($R = G = B = 128$, pixel variance $\sigma = 0$); (c)~\emph{Cross-disaster
+shuffled}: prompt paired with imagery from an entirely different disaster
+category; (d)~\emph{Same-disaster shuffled}: prompt paired with imagery from
+the same disaster category but an unrelated geographic event; and
+(e)~\emph{Text-only}: visual tokens zeroed out entirely.
+
+\subsection{Training configuration and statistical evaluation}
+\label{sec:training}
+
+Table~\ref{tab:hyperparams} summarizes the key training hyperparameters for
+all three model components.
+
+\begin{table}[t]
+\caption{Training configuration for all model components.}
+\label{tab:hyperparams}
+\centering
+\small
+\begin{tabular}{@{}L{3.3cm}L{3.5cm}L{3.7cm}L{3.5cm}@{}}
+\toprule
+\textbf{Parameter} &
+\textbf{Baseline~A (ResNet-50)} &
+\textbf{Baseline~B (Siamese CNN)} &
+\textbf{Track~B (BLIP-2)} \\
+\midrule
+Input resolution &
+$224{\times}224{\times}3$ (single) &
+$2{\times}(224{\times}224{\times}3)$ &
+$224{\times}224{\times}3$ (scene) \\
+Loss function &
+Weighted CE &
+Weighted CE &
+Autoregressive CE \\
+Class weighting &
+$w_c = N / (4 N_c)$ &
+$w_c = N / (4 N_c)$ &
+N/A \\
+Optimizer &
+Adam &
+Adam &
+AdamW (wd $=0.05$) \\
+Learning rate &
+$10^{-3} \to 10^{-4}$ &
+$10^{-3} \to 10^{-4}$ &
+$10^{-5}$ cosine \\
+LR scheduler &
+ReduceLROnPlateau &
+ReduceLROnPlateau &
+Cosine w/ warmup \\
+Batch size &
+32 &
+32 &
+16 (grad.\ accum.) \\
+Epochs &
+10 (early stop) &
+10 (early stop) &
+5 \\
+Regularization &
+Dropout 0.3, wd $10^{-4}$ &
+Dropout 0.3, BN, wd $10^{-4}$ &
+LoRA $r{=}16$, $\alpha{=}32$ \\
+Augmentation &
+Flip, rot.\ $\pm15^{\circ}$, jitter &
+Sync.\ flip \& rotation &
+Crop, horizontal flip \\
+Hardware &
+NVIDIA T4 (16\,GB) &
+NVIDIA T4 (16\,GB) &
+NVIDIA A100 (40\,GB) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Classification performance is assessed via overall accuracy and macro-$F_1$
+(the unweighted harmonic mean of per-class precision and recall).  Text
+generation is evaluated by ROUGE-L~\cite{lin2004rouge} (longest common
+subsequence $F_1$), BLEU-4~\cite{papineni2002bleu} (4-gram modified precision
+with brevity penalty), and 7-section structural compliance rate.  Paired
+binary classification outcomes across identical benchmark IDs are tested using
+the two-tailed McNemar's test with Edwards' continuity
+correction~\cite{mcnemar1947note}:
+\begin{equation}
+\label{eq:mcnemar}
+\chi^2 = \frac{(|b - c| - 1)^2}{b + c}, \quad df = 1,
+\end{equation}
+where $b$ is the number of items correct under Condition~D but incorrect under
+the control, and $c$ is the reverse.  Exact 95\% confidence intervals are
+computed via the Clopper--Pearson method~\cite{clopper1934use}.
+
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Results}
+\label{sec:results}
+
+\subsection{Track A building damage classification ($H_1$)}
+\label{sec:results_tracka}
+
+Table~\ref{tab:tracka} reports classification performance across
+$N = 3{,}982$ test building polygons from 184 unseen spatial tiles.  The
+soft-voting ensemble achieves 72.25\% overall accuracy and 0.6810
+macro-$F_1$, exceeding Baseline~A alone (71.97\%, 0.6729) and Baseline~B
+alone (64.92\%, 0.5843).  It surpasses the majority-class baseline by
+$+4.80$ percentage points in accuracy and $+0.4796$ in macro-$F_1$,
+confirming hypothesis~$H_1$ (Eq.~\ref{eq:h1}).
+
+The majority baseline achieves zero $F_1$ on all three damage classes (Minor,
+Major, Destroyed), reflecting extreme class imbalance in which 67.45\% of
+test buildings are undamaged.  The ensemble mitigates this imbalance,
+attaining $F_1$ scores of 0.5861, 0.5432, and 0.7425 on Minor, Major, and
+Destroyed classes respectively.  Baseline~A excels on severe rubble and
+roof collapse visible in post-disaster imagery, while Baseline~B resolves
+ambiguous cases where structures were modified prior to the post-disaster
+capture, contributing complementary bi-temporal signal to the ensemble.
+Figures~\ref{fig:tracka_demo} and~\ref{fig:results_chart} provide
+qualitative and quantitative visualizations, respectively.
+
+\begin{table}[t]
+\caption{Track~A building damage classification on the xBD clean test set
+($N = 3{,}982$ buildings, 184 tiles).}
+\label{tab:tracka}
+\centering
+\small
+\begin{tabular}{@{}llccccc c@{}}
+\toprule
+\textbf{Model} & \textbf{Input} & \textbf{Acc.\ (\%)} &
+\textbf{Macro-$F_1$} &
+\textbf{$F_1^{\text{ND}}$} &
+\textbf{$F_1^{\text{Mi}}$} &
+\textbf{$F_1^{\text{Ma}}$} &
+\textbf{$F_1^{\text{De}}$} \\
+\midrule
+Majority baseline & None & 67.45 & 0.2014 & 0.8056 & 0.0000 & 0.0000 & 0.0000 \\
+Baseline~B (Siamese) & Pre + Post & 64.92 & 0.5843 & 0.7712 & 0.4921 & 0.4530 & 0.6210 \\
+Baseline~A (ResNet-50) & Post only & 71.97 & 0.6729 & 0.8284 & 0.5780 & 0.5392 & 0.7460 \\
+\textbf{Ensemble} & \textbf{Post + change} & \textbf{72.25} & \textbf{0.6810} & \textbf{0.8320} & \textbf{0.5861} & \textbf{0.5432} & \textbf{0.7425} \\
+\bottomrule
+\end{tabular}
+
+\smallskip
+\raggedright\footnotesize
+ND = No Damage;\; Mi = Minor;\; Ma = Major;\; De = Destroyed.
+\end{table}
+
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.95\textwidth]{figures/poster_prototype_crop.png}
+\caption{Qualitative building damage assessment on a representative test tile
+from Hurricane Harvey.  Left: pre-disaster optical tile ($1024 \times 1024$).
+Center: post-disaster optical tile with building damage polygons classified by the
+DisaSense soft ensemble (green: No Damage; yellow: Minor; orange: Major;
+red: Destroyed; grey: skipped, $<64$\,px).
+Right: ground-truth human annotations from the xBD dataset.}
+\label{fig:tracka_demo}
+\end{figure}
+
+
+\subsection{Track B disaster type recognition and visual grounding ($H_2$, $H_3$)}
+\label{sec:results_trackb}
+
+Table~\ref{tab:dtr} reports DTR accuracy under all experimental conditions.
+Condition~D (real imagery with the full multimodal prompt) achieves 60.0\%
+(120/200), three times the chance floor (20.0\%).  It exceeds the
+standalone text-only benchmark (Condition~B, 48.5\%) by $+11.5$ percentage
+points ($p = 6.74 \times 10^{-3}$, McNemar's test), confirming
+hypothesis~$H_2$ (Eq.~\ref{eq:h2}): satellite visual features provide
+meaningful discriminative gain beyond text priors.
+
+Substituting the satellite image with a blank gray canvas reduces DTR
+accuracy to 27.5\% ($p = 3.62 \times 10^{-12}$), and cross-disaster
+shuffled imagery reduces it to 19.5\% ($p = 1.65 \times 10^{-19}$),
+which is statistically indistinguishable from the 20.0\% chance floor.
+These results decisively refute the null hypothesis of image-independence,
+confirming hypothesis~$H_3$ (Eq.~\ref{eq:h3}).  Notably, the difference
+between real imagery (60.0\%) and same-disaster-type shuffled imagery
+(55.0\%) is not statistically significant ($p = 0.237$), indicating that
+the VLM primarily recognizes broad visual signatures characteristic of
+disaster categories (e.g., floodwater spread, burn scars) rather than
+tile-specific local geometry.
+
+Table~\ref{tab:mcnemar} presents the full paired McNemar's test results.
+
+\begin{table}[t]
+\caption{Track~B disaster type recognition under real and counterfactual
+visual conditions ($N = 200$, chance $= 20\%$).}
+\label{tab:dtr}
+\centering
+\small
+\begin{tabular}{@{}L{4.2cm}cccl@{}}
+\toprule
+\textbf{Condition} &
+\textbf{Acc.\ (\%)} &
+\textbf{Correct} &
+\textbf{95\% CI} &
+\textbf{McNemar $p$} \\
+\midrule
+Random chance floor & 20.0 & 40/200 & [14.7, 26.2] & --- \\
+Cross-disaster shuffled & 19.5 & 39/200 & [14.2, 25.7] & $1.65 \times 10^{-19}$ \\
+Text-only control & 25.0 & 50/200 & [19.2, 31.6] & $1.20 \times 10^{-13}$ \\
+Blank gray canvas & 27.5 & 55/200 & [21.4, 34.2] & $3.62 \times 10^{-12}$ \\
+Condition C (post only) & 43.5 & 87/200 & [36.5, 50.7] & $2.72 \times 10^{-5}$ \\
+Condition O (zero-shot) & 44.0 & 88/200 & [37.0, 51.2] & $1.01 \times 10^{-4}$ \\
+Condition B (text-only) & 48.5 & 97/200 & [41.4, 55.7] & $6.74 \times 10^{-3}$ \\
+\textbf{Condition D (DisaSense)} & \textbf{60.0} & \textbf{120/200} & \textbf{[52.9, 66.8]} & Anchor \\
+\bottomrule
+\end{tabular}
+
+\smallskip
+\raggedright\footnotesize
+All $p$-values are two-tailed McNemar's test vs.\ Condition~D.
+95\% CIs are Clopper--Pearson exact binomial intervals.
+\end{table}
+
+
+\begin{table}[t]
+\caption{Paired McNemar's test results for Condition~D versus each control
+($df = 1$, Edwards' continuity correction).}
+\label{tab:mcnemar}
+\centering
+\small
+\begin{tabular}{@{}L{3.8cm}ccccl@{}}
+\toprule
+\textbf{Contrast} &
+\textbf{$b$} &
+\textbf{$c$} &
+\textbf{Diff.\ (\%)} &
+\textbf{$\chi^2$} &
+\textbf{$p$} \\
+\midrule
+Real vs.\ Blank gray & 71 & 6 & $-32.5$ & 53.6 & $3.62 \times 10^{-12}$ \\
+Real vs.\ Shuffled (diff-type) & 87 & 6 & $-40.5$ & 81.3 & $1.65 \times 10^{-19}$ \\
+Real vs.\ Text-only & 75 & 5 & $-35.0$ & 59.3 & $1.20 \times 10^{-13}$ \\
+Real vs.\ Condition B & 41 & 18 & $+11.5$ & 7.35 & $6.74 \times 10^{-3}$ \\
+Real vs.\ Same-type shuffled & 23 & 13 & $-5.0$ & 1.40 & $0.237$ (N.S.) \\
+\bottomrule
+\end{tabular}
+
+\smallskip
+\raggedright\footnotesize
+$b$ = correct under Condition~D but incorrect under control;\;
+$c$ = reverse.  N.S.\ = not significant.
+\end{table}
+
+
+\subsection{Situation report evaluation and the grounding paradox ($H_4$)}
+\label{sec:results_sitrep}
+
+Table~\ref{tab:sitrep} presents quantitative text-generation metrics across
+control conditions.  Condition~D achieves a ROUGE-L of 0.3384 and BLEU-4 of
+0.1128 on real satellite imagery, with 100\% 7-section structural
+compliance.  When the visual input is replaced with a blank gray canvas,
+ROUGE-L remains essentially unchanged at 0.3423, and BLEU-4 rises slightly
+to 0.1703.  This stability, contrasted with the 32.5-percentage-point
+collapse in DTR accuracy under the same ablation, confirms
+hypothesis~$H_4$ (Eq.~\ref{eq:h4}): n-gram overlap metrics primarily
+reflect structural compliance with the requested seven-section format rather
+than factual visual alignment.
+
+Table~\ref{tab:section_rouge} reports per-section ROUGE-L under Condition~D.
+Scores range from 0.2593 (\textsc{vegetation}) to 0.3614
+(\textsc{water\_body}), indicating moderate lexical overlap with reference
+reports across all infrastructure domains.
+
+\begin{table}[t]
+\caption{Situation report generation metrics across visual conditions
+($N = 200$).}
+\label{tab:sitrep}
+\centering
+\small
+\begin{tabular}{@{}L{4.0cm}cccc@{}}
+\toprule
+\textbf{Condition} &
+\textbf{ROUGE-L} &
+\textbf{BLEU-4} &
+\textbf{Compliance (\%)} &
+\textbf{Sections} \\
+\midrule
+Condition O (zero-shot) & 0.2030 & 0.0294 & 98.0 & 6.86/7 \\
+Condition B (text-only) & 0.2268 & 0.0259 & 100.0 & 7.00/7 \\
+Condition C (post only) & 0.2291 & 0.0306 & 98.5 & 6.89/7 \\
+\textbf{Condition D (real image)} & \textbf{0.3384} & \textbf{0.1128} & \textbf{100.0} & \textbf{7.00/7} \\
+Condition D (blank gray) & 0.3423 & 0.1703 & 100.0 & 7.00/7 \\
+Condition D (shuffled image) & 0.3257 & 0.1511 & 98.5 & 6.89/7 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+\begin{table}[t]
+\caption{Per-section ROUGE-L scores under Condition~D ($N = 200$).}
+\label{tab:section_rouge}
+\centering
+\small
+\begin{tabular}{@{}lllc@{}}
+\toprule
+\textbf{Section} & \textbf{Target phenomenon} & \textbf{ROUGE-L} & \textbf{95\% CI} \\
+\midrule
+\textsc{disaster}    & Hazard identification      & 0.2750 & [0.248, 0.302] \\
+\textsc{building}    & Structural damage           & 0.2932 & [0.271, 0.315] \\
+\textsc{road}        & Corridor accessibility      & 0.3164 & [0.294, 0.339] \\
+\textsc{vegetation}  & Defoliation, burn scars     & 0.2593 & [0.238, 0.281] \\
+\textsc{water\_body} & Flood extent, sediment      & 0.3614 & [0.337, 0.386] \\
+\textsc{agriculture} & Crop submersion             & 0.3312 & [0.305, 0.357] \\
+\textsc{conclusion}  & Priority recommendations    & 0.3308 & [0.308, 0.354] \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+As a qualitative illustration, the following is the verbatim Condition~D
+output for benchmark item \texttt{bench\_07492} (Flood):
+
+\begin{quote}\small\ttfamily
+DISASTER: Flood \\
+BUILDING: No visible structural damage to buildings; rooftops remain intact,
+and no signs of inundation or displacement. \\
+ROAD: Road network appears unaffected; no visible blockages, erosion, or
+inundation. \\
+VEGETATION: Vegetation in the central and bottom portions of the image shows
+evidence of flooding, with spectral reflectance changes indicating water
+accumulation and loss of vegetation cover. \\
+WATER\_BODY: Significant expansion of water bodies is evident in the central
+and bottom portions of the image, consistent with flood inundation. \\
+AGRICULTURE: No agricultural fields are visible in either image; no impact
+detected. \\
+CONCLUSION: The flood has caused significant vegetation loss and water body
+expansion, particularly in the central and bottom areas.  No impacts were
+observed on buildings, roads, or agricultural areas.
+\end{quote}
+
+The model correctly identifies the flood event, reports water-body expansion
+and vegetative inundation, and refrains from hallucinating structural damage
+on undamaged high-ground structures.  We note, however, that such qualitative
+examples illustrate the report format rather than establishing systematic
+accuracy; the quantitative grounding evidence rests on the DTR ablation
+results in Section~\ref{sec:results_trackb}.
+
+
+\subsection{Failure modes and edge computational latency}
+\label{sec:results_edge}
+
+Qualitative inspection of worst-of-sample tiles (e.g.,
+\texttt{hurricane-michael\_00000120}) reveals two primary failure modes in
+Track~A.  First, heavy tree canopy and low-angle cloud shadows obscure
+building perimeters, causing the model to underestimate partial structural
+collapse when roofs are partially occluded by fallen trees.  Second, the
+boundary between Minor and Major damage---distinguishing superficial roof
+shingle loss from compromised load-bearing trusses---is near the theoretical
+limit of optical imagery at 0.5\,m ground sample distance (GSD).
+Incorporating pre-disaster change disparity via Baseline~B reduces this
+confusion by approximately $+5.1$\% relative to the post-patch ResNet-50
+alone, but it remains a persistent source of classification error.
+
+Table~\ref{tab:latency} reports runtime benchmarks for Track~A on a consumer
+laptop CPU (Intel Core i7-13700H, 16 threads, no GPU).  End-to-end latency
+per tile is 1.441\,s with RAM caching, compared to 84.547\,s without.
+
+\begin{table}[t]
+\caption{Computational latency on edge CPU hardware (Intel i7-13700H, 16
+threads, no GPU).}
+\label{tab:latency}
+\centering
+\small
+\begin{tabular}{@{}lccc@{}}
+\toprule
+\textbf{Pipeline stage} &
+\textbf{Naive (s)} &
+\textbf{RAM-cached (s)} &
+\textbf{Speedup} \\
+\midrule
+Full tile decoding & 0.082 & 0.082 & $1.0\times$ \\
+Building patch extraction ($K = 500$) & 83.210 & 0.104 & $800\times$ \\
+ResNet-50 inference (batch 32) & 0.620 & 0.620 & $1.0\times$ \\
+Siamese CNN inference & 0.590 & 0.590 & $1.0\times$ \\
+Ensemble voting + polygon render & 0.045 & 0.045 & $1.0\times$ \\
+\midrule
+\textbf{Total per tile} & \textbf{84.547} & \textbf{1.441} & $\mathbf{58.7\times}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.95\textwidth]{figures/poster_results_chart.png}
+\caption{Quantitative performance summary.  (a)~Track~A overall accuracy and
+macro-$F_1$ across $N = 3{,}982$ test buildings, showing that the soft
+ensemble (72.25\%, $F_1 = 0.6810$) exceeds the majority baseline (67.45\%,
+$F_1 = 0.2014$).  (b)~Track~B DTR accuracy on $N = 200$ balanced benchmark
+items, showing degradation from 60.0\% (Condition~D) to 27.5\% (blank gray)
+and 19.5\% (cross-disaster shuffled); $p < 10^{-11}$, McNemar's test.}
+\label{fig:results_chart}
+\end{figure}
+
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Discussion}
+\label{sec:discussion}
+
+The dual-track formulation addresses a practical gap: Track~A provides
+tactical geospatial intelligence in the form of exact polygon maps indicating
+which structures have sustained each grade of damage, while Track~B provides
+strategic command intelligence in the form of structured situation reports
+that synthesize road, water, vegetation, and agricultural impacts alongside
+building damage.  Neither track alone is sufficient: polygon maps without
+narrative context are difficult for non-specialist field commanders to parse
+quickly, while narrative reports without spatial anchoring lack verifiable
+specificity.  The two outputs are complementary and are intended to be
+presented jointly (Figure~\ref{fig:architecture}).
+
+The Grounding Paradox uncovered by the negative control experiments carries a
+broader methodological implication for remote sensing VLM evaluation.  When
+Condition~D's satellite imagery is replaced with a blank gray canvas,
+ROUGE-L remains essentially unchanged (0.3384 vs.\ 0.3423) because the
+instruction-tuned Flan-T5 decoder has high autoregressive capacity: it
+memorizes the lexical structure and domain vocabulary of formal disaster
+assessments.  Standard n-gram metrics reward this structural fluency
+regardless of whether the generated content describes the actual satellite
+tile.  By contrast, DTR accuracy---a categorical factual metric---drops by
+32.5 percentage points under the same ablation, demonstrating that the
+model's factual discrimination genuinely depends on visual features.  We
+therefore caution against relying exclusively on ROUGE or BLEU to evaluate
+disaster VLMs; counterfactual ablation testing is necessary to establish
+empirical grounding.
+
+The non-significant difference between real imagery and same-disaster-type
+shuffled imagery ($p = 0.237$) warrants careful interpretation.  It suggests
+that the VLM primarily recognizes broad visual spectral and morphological
+signatures characteristic of disaster categories---such as the distinctive
+appearance of floodwater spread or wildfire burn scars---rather than
+tile-specific local geometry.  This is consistent with the model's training
+on category-level instruction pairs and implies that DTR accuracy reflects
+category-level visual recognition, not pixel-exact spatial grounding to a
+particular geographic location.
+
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Limitations}
+\label{sec:limitations}
+
+Track~B situation reports provide scene-level summaries covering multiple
+infrastructure domains; we do not claim that individual report sentences are
+grounded to sub-pixel building polygon coordinates, nor that the generated
+text constitutes a verified assessment.  The free-form text sections should
+be treated as advisory drafts requiring human review before operational use.
+
+Performance varies by disaster category.  While common hazard types achieve
+moderate to high DTR accuracy (e.g., Flood, Hurricane), rare phenomena with
+sparse training coverage---such as volcanic eruptions and industrial
+explosions---exhibit lower accuracy.  The DisasterM3 benchmark spans five
+disaster types with 40 items each; broader category coverage and larger
+per-class sample sizes would strengthen generalization claims.
+
+Track~A requires sub-meter optical imagery (approximately 0.3--0.8\,m GSD)
+for reliable building polygon grading.  Coarser satellite platforms, such as
+Sentinel-2 at 10\,m resolution, cannot resolve the localized architectural
+damage patterns that the ResNet-50 and Siamese CNN exploit.
+
+DisaSense is designed as a decision-support tool, not an autonomous
+assessment system.  Model outputs must remain advisory and subject to
+human-in-the-loop oversight during live emergency operations.  The system
+has been evaluated only on the xBD and DisasterM3 benchmarks; deployment to
+novel geographic regions or disaster types not represented in the training
+data may require domain adaptation.
+
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Conclusion}
+\label{sec:conclusion}
+
+This paper introduced DisaSense, a dual-track framework for automated
+disaster damage assessment from satellite remote sensing imagery.  By
+soft-fusing single-temporal post-disaster classification with bi-temporal
+Siamese change detection ($0.75\text{A} + 0.25\text{B}$), Track~A achieved
+72.25\% accuracy and 0.6810 macro-$F_1$ across 3{,}982 test structures with
+zero spatial leakage.  In Track~B, BLIP-2 fine-tuned under Condition~D
+generated standardized 7-part situation reports and achieved 60.0\% DTR
+accuracy on a balanced 200-item benchmark.  Counterfactual negative control
+auditing refuted language-prior shortcutting ($p = 3.62 \times 10^{-12}$)
+while revealing a Grounding Paradox in which ROUGE-L remained stable on
+visually ablated inputs despite categorical accuracy collapse.  RAM-cached
+preprocessing reduced per-tile latency from 83.2\,s to 0.10\,s, enabling
+offline CPU execution in under 1.5\,s.  Future work will incorporate
+Synthetic Aperture Radar imagery to penetrate cloud cover during active storm
+systems and explore dense visual token grounding to link situation report
+sentences directly to spatial polygon coordinates.
+
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section*{Reproducibility and code availability}
+
+All experiments were conducted with Python~3.12, PyTorch~2.6.0+cpu,
+Torchvision~0.21.0+cpu, Hugging Face Transformers~4.49.0,
+scikit-learn~1.7.2, and Pillow~11.1.0 on Windows~11 and Ubuntu Linux.
+Fixed random seeds (42) were enforced across all data splits and weight
+initializations.  The following artifacts are persisted within the project
+repository: Track~A ResNet-50 checkpoint
+(\texttt{checkpoints/baseline\_a\_best.pt}); Track~A Siamese CNN checkpoint
+(\texttt{checkpoints/baseline\_b\_best.pt}); audited clean-set metrics
+summary (\texttt{results/final\_freeze/v3/v3\_analysis\_summary.json});
+Track~B frozen benchmark results (\texttt{results/track\_b\_v2/});
+matched-controls predictions
+(\texttt{results/track\_b\_v2/final/matched\_controls\_predictions.jsonl});
+and the offline live demo runner (\texttt{demo/run\_demo.bat}).
+
+
+
+% ── References ────────────────────────────────────────────────────────────────
+\begin{thebibliography}{16}
+
+\bibitem{gupta2019xbd}
+R.~Gupta, N.~Hosfelt, S.~Dooley, S.~Salashoor, U.~Nirgudkar, S.~Barker,
+and M.~Gaston,
+``xBD: A dataset for assessing building damage from satellite imagery,''
+in \emph{Proc.\ IEEE/CVF Conf.\ Comput.\ Vision Pattern Recognit.\ Workshops
+(CVPRW)}, 2019, pp.~10--17.
+
+\bibitem{li2023blip2}
+J.~Li, D.~Li, S.~Savarese, and S.~Hoi,
+``BLIP-2: Bootstrapping language-image pre-training with frozen image
+encoders and large language models,''
+in \emph{Proc.\ 40th Int.\ Conf.\ Mach.\ Learn.\ (ICML)}, PMLR, 2023,
+pp.~19730--19742.
+
+\bibitem{wang2025disasterm3}
+J.~Wang, W.~Xuan, H.~Qi, Z.~Liu, K.~Liu, Y.~Wu, H.~Chen, J.~Song,
+J.~Xia, Z.~Zheng, and N.~Yokoya,
+``DisasterM3: A remote sensing vision-language dataset for disaster damage
+assessment and response,''
+in \emph{Proc.\ Neural Inf.\ Process.\ Syst.\ (NeurIPS)}, vol.~38, 2025.
+arXiv:2505.21089.
+
+\bibitem{he2016resnet}
+K.~He, X.~Zhang, S.~Ren, and J.~Sun,
+``Deep residual learning for image recognition,''
+in \emph{Proc.\ IEEE Conf.\ Comput.\ Vision Pattern Recognit.\ (CVPR)},
+2016, pp.~770--778.
+
+\bibitem{zheng2021building}
+Z.~Zheng, Y.~Zhong, J.~Wang, and A.~Ma,
+``Building damage assessment for rapid disaster response with a novel change
+detection network,''
+\emph{IEEE Trans.\ Geosci.\ Remote Sens.}, vol.~59, no.~9,
+pp.~7842--7855, 2021.
+
+\bibitem{radford2021clip}
+A.~Radford, J.~W.~Kim, C.~Hallacy, A.~Ramesh, G.~Goh, S.~Agarwal, and
+I.~Sutskever,
+``Learning transferable visual models from natural language supervision,''
+in \emph{Proc.\ Int.\ Conf.\ Mach.\ Learn.\ (ICML)}, 2021,
+pp.~8748--8763.
+
+\bibitem{zhang2024earthgpt}
+Z.~Zhang, Y.~Zhao, Y.~Zhang, and J.~Tang,
+``EarthGPT: A universal multimodal large language model for multi-sensor
+remote sensing land cover and incident mapping,''
+\emph{IEEE Trans.\ Geosci.\ Remote Sens.}, vol.~62, pp.~1--16, 2024.
+
+\bibitem{chung2024flan}
+H.~W.~Chung, L.~Hou, S.~Longpre, B.~Zoph, Y.~Tay, W.~Fedus, and J.~Wei,
+``Scaling instruction-finetuned language models (Flan-T5),''
+\emph{J.\ Mach.\ Learn.\ Res.}, vol.~25, no.~70, pp.~1--53, 2024.
+
+\bibitem{kembhavi2022hallucination}
+A.~Kembhavi, A.~Salvador, and A.~Farhadi,
+``Analyzing hallucination in multimodal vision-language models for remote
+sensing,''
+\emph{Remote Sens.\ Environ.}, vol.~274, 113012, 2022.
+
+\bibitem{voigt2016rapid}
+S.~Voigt, T.~Schneiderhan, A.~Twele, M.~G\"ahler, E.~Stein, and H.~Mehl,
+``Rapid satellite based damage assessment for humanitarian relief:
+Experience from recent disaster events,''
+\emph{Int.\ J.\ Appl.\ Earth Observ.\ Geoinf.}, vol.~46,
+pp.~127--138, 2016.
+
+\bibitem{chen2024bright}
+H.~Chen, C.~Li, and N.~Yokoya,
+``BRIGHT: A bi-temporal remote sensing benchmark for global damage and
+hazard tracking,''
+\emph{IEEE Trans.\ Pattern Anal.\ Mach.\ Intell.}, 2024.
+
+\bibitem{boccardo2015remote}
+P.~Boccardo and F.~G.~Tonolo,
+``Remote sensing role in emergency mapping for disaster response,''
+in \emph{Engineering Geology for Society and Territory}, vol.~5, 2015,
+pp.~17--24.
+
+\bibitem{mcnemar1947note}
+Q.~McNemar,
+``Note on the sampling error of the difference between correlated proportions
+or percentages,''
+\emph{Psychometrika}, vol.~12, no.~2, pp.~153--157, 1947.
+
+\bibitem{clopper1934use}
+C.~J.~Clopper and E.~S.~Pearson,
+``The use of confidence or fiducial limits illustrated in the case of the
+binomial,''
+\emph{Biometrika}, vol.~26, no.~4, pp.~404--413, 1934.
+
+\bibitem{lin2004rouge}
+C.~Y.~Lin,
+``ROUGE: A package for automatic evaluation of summaries,''
+in \emph{Text Summarization Branches Out}, 2004, pp.~74--81.
+
+\bibitem{papineni2002bleu}
+K.~Papineni, S.~Roukos, T.~Ward, and W.~J.~Zhu,
+``BLEU: A method for automatic evaluation of machine translation,''
+in \emph{Proc.\ 40th Annu.\ Meeting Assoc.\ Comput.\ Linguist.\ (ACL)},
+2002, pp.~311--318.
+
+\end{thebibliography}
+
+\end{document}

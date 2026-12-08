@@ -17,8 +17,10 @@ pip install -r requirements.txt
 - `configs/`: Contains configuration files for the project and LoRA settings.
 - `data/`: Stores raw datasets (`xbd/`, `disasterm3/`), processed data, and cache.
 - `src/`: Source code divided into `preprocessing`, `models`, `training`, `inference`, and `evaluation`.
-- `notebooks/`: Jupyter/Colab notebooks for exploratory data analysis and demonstrations.
-- `results/`: Output logs, baselines, and confusion matrices.
+- `notebooks/`: Jupyter/Colab notebooks for exploratory data analysis and evaluations.
+- `results/`: Output logs, baselines, freeze v3 summaries, and confusion matrices.
+- `paper/`: LaTeX manuscript (`DisaSense_Manuscript.tex`), compiled PDF (`DisaSense.pdf`), and `figures/`.
+- `docs/`: Organized project deliverables (`reports/`, `presentation/`, `poster/`, and `reference/`).
 - `requirements.txt`: List of required Python packages.
 - `README.md`: Project overview and setup instructions.
 
